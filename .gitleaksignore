@@ -1,0 +1,5 @@
+# Falsos positivos de gitleaks (generic-api-key): contraseñas de ejemplo en tests, no secretos.
+# Ya están en la historia de main (a3fdcbe); los tests actuales usan valores que no disparan la regla.
+a3fdcbe197a48884205853540d6b6cd88a83fb61:tests/test_hu15a_admin_panel.py:generic-api-key:349
+a3fdcbe197a48884205853540d6b6cd88a83fb61:tests/test_fe_contract_gaps.py:generic-api-key:157
+a3fdcbe197a48884205853540d6b6cd88a83fb61:tests/test_fe_contract_gaps.py:generic-api-key:172

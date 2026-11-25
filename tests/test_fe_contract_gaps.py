@@ -144,7 +144,7 @@ async def test_must_change_password_blocks_everything_but_the_change(
     db_session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with make_client() as c:
-        session = await register_user(c, "nuevo.admin@example.com", "Temporal-123456")
+        session = await register_user(c, "nuevo.admin@example.com", "Password1")
         async with db_session_factory() as s:
             await s.execute(
                 update(User)
@@ -154,7 +154,7 @@ async def test_must_change_password_blocks_everything_but_the_change(
             await s.commit()
         login = await c.post(
             "/api/v1/auth/login",
-            json={"email": "nuevo.admin@example.com", "password": "Temporal-123456"},
+            json={"email": "nuevo.admin@example.com", "password": "Password1"},
         )
         assert login.status_code == 200  # el login funciona: el front necesita el token
         assert login.json()["data"]["user"]["must_change_password"] is True
@@ -169,7 +169,7 @@ async def test_must_change_password_blocks_everything_but_the_change(
 
         changed = await c.post(
             "/api/v1/auth/me/password",
-            json={"current_password": "Temporal-123456", "new_password": "Definitiva-2026"},
+            json={"current_password": "Password1", "new_password": "Password2"},
             headers=h,
         )
         assert changed.status_code == 200, changed.text
