@@ -343,15 +343,15 @@ async def test_cb99_cli_create_and_reset_admin_password(
     from app.db.uow import UnitOfWork
 
     monkeypatch.setattr(cli, "UnitOfWork", lambda: UnitOfWork(db_session_factory))
-    monkeypatch.setenv(cli.ADMIN_PASSWORD_ENV, "Admin-Temporal-12")
+    monkeypatch.setenv(cli.ADMIN_PASSWORD_ENV, "adminadmin123")
     created = await cli._run_create_admin("Root@Example.com", "Admin")
     assert created["result"] == "created"
-    monkeypatch.setenv(cli.ADMIN_PASSWORD_ENV, "Otra-Temporal-123")
+    monkeypatch.setenv(cli.ADMIN_PASSWORD_ENV, "otraotra1234")
     reset = await cli._run_reset_admin_password("root@example.com")
     assert reset["result"] == "password_reset"
     async with db_session_factory() as s:
         admin = await s.scalar(select(User).where(User.email == "root@example.com"))
     assert admin is not None and admin.role == UserRole.ADMIN
     assert admin.must_change_password is True  # SEC-11: temporal, cambiarla al entrar
-    assert verify_password("Otra-Temporal-123", admin.password_hash)
-    assert "Otra-Temporal-123" not in capsys.readouterr().out
+    assert verify_password("otraotra1234", admin.password_hash)
+    assert "otraotra1234" not in capsys.readouterr().out
