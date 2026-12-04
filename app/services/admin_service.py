@@ -322,9 +322,12 @@ async def list_classifications(
         page=page,
         page_size=page_size,
     )
+    windows = await uow.camera_stations.deployment_windows(
+        list({r.camera_station_id for r in rows})
+    )
     items = [
         AdminClassification(
-            **to_read(r).model_dump(),
+            **to_read(r, window=windows.get(r.camera_station_id)).model_dump(),
             is_deleted=r.is_deleted,
             deleted_at=r.deleted_at,
             deleted_reason=r.deleted_reason,

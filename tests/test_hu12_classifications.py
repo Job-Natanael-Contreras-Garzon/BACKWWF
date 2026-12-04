@@ -332,3 +332,89 @@ async def test_burst_candidates_repeat_batch_and_dismiss_ca3(
     assert dismissed.json()["data"] == {"dismissed": 2}
     assert cam2_after["data"] == []
     assert foreign.status_code == 404
+
+
+async def test_outside_deployment_warning_recomputes_on_camera_edit_time_offset_and_move_cb19(
+    db_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    f = db_session_factory
+    async with make_client() as c:
+        h, uid = await _user(c, "ana@wwf.org")
+        cam_resp = await c.post(
+            "/api/v1/camera-stations",
+            json={
+                "code": "CAM-RET",
+                "latitude": -17.78,
+                "longitude": -63.18,
+                "deployed_at": "2026-03-01T08:00:00",
+                "still_installed": False,
+                "retrieved_at": "2026-03-10T08:00:00",
+                "visibility": "public",
+            },
+            headers=h,
+        )
+        cam = cam_resp.json()["data"]["id"]
+        cam2_resp = await c.post(
+            "/api/v1/camera-stations",
+            json={
+                "code": "CAM-APR",
+                "latitude": -17.79,
+                "longitude": -63.19,
+                "deployed_at": "2026-04-01T08:00:00",
+                "still_installed": True,
+            },
+            headers=h,
+        )
+        cam2 = cam2_resp.json()["data"]["id"]
+        cid = await _row(
+            f,
+            cam,
+            uid,
+            **_taxon("Panthera onca"),
+            captured_at=datetime(2026, 3, 20, 12, 0),
+            captured_at_source=CaptureSource.EXIF,
+            warnings=[
+                {"code": "VIDEO_TRUNCATED", "message": "15 s", "context": {}},
+                {"code": "CAPTURE_OUTSIDE_DEPLOYMENT", "message": "viejo", "context": {}},
+            ],
+        )
+
+        def codes(payload: dict[str, Any]) -> list[str]:
+            return [w["code"] for w in payload["warnings"]]
+
+        initial = (await c.get(f"{API}/{cid}", headers=h)).json()["data"]
+        reopened = await c.patch(
+            f"/api/v1/camera-stations/{cam}",
+            json={"still_installed": True},
+            headers={**h, "If-Match": "1"},
+        )
+        assert reopened.status_code == 200, reopened.text
+        after_reopen = (await c.get(f"{API}/{cid}", headers=h)).json()["data"]
+        listed = (await c.get(API, params={"camera_station_id": cam}, headers=h)).json()["data"]
+
+        narrowed = await c.patch(
+            f"/api/v1/camera-stations/{cam}",
+            json={"deployed_at": "2026-03-25T08:00:00"},
+            headers={**h, "If-Match": "2"},
+        )
+        assert narrowed.status_code == 200, narrowed.text
+        after_narrow = (await c.get(f"{API}/{cid}", headers=h)).json()["data"]
+
+        shifted = await c.post(
+            f"/api/v1/camera-stations/{cam}/time-offset",
+            json={"offset_seconds": 6 * 86400, "reason": "Reloj atrasado 6 días"},
+            headers=h,
+        )
+        assert shifted.status_code == 200, shifted.text
+        after_offset = (await c.get(f"{API}/{cid}", headers=h)).json()["data"]
+
+        moved_resp = await c.patch(f"{API}/{cid}", json={"camera_station_id": cam2}, headers=h)
+        moved = moved_resp.json()["data"]
+
+    assert codes(initial) == ["VIDEO_TRUNCATED", "CAPTURE_OUTSIDE_DEPLOYMENT"]
+    assert codes(after_reopen) == ["VIDEO_TRUNCATED"]
+    assert codes(listed[0]) == ["VIDEO_TRUNCATED"]
+    assert codes(after_narrow) == ["VIDEO_TRUNCATED", "CAPTURE_OUTSIDE_DEPLOYMENT"]
+    assert codes(after_offset) == ["VIDEO_TRUNCATED"]
+    assert codes(moved) == ["VIDEO_TRUNCATED", "CAPTURE_OUTSIDE_DEPLOYMENT"]
+    assert moved["warnings"][1]["context"]["captured_at"] == "2026-03-26T12:00:00"

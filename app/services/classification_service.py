@@ -99,8 +99,34 @@ def _mmss(seconds: float) -> str:
     return f"{whole // 60:02d}:{whole % 60:02d}"
 
 
+DeploymentWindow = tuple[datetime, datetime | None]
+
+
+def warnings_for(row: Classification, window: DeploymentWindow | None) -> list[dict[str, Any]]:
+    """CB-17 / CB-19: ``CAPTURE_OUTSIDE_DEPLOYMENT`` se recalcula contra las fechas actuales de la
+    cámara (cubre edición de fechas, ``time-offset`` y mover a otra cámara)."""
+    warnings = [w for w in (row.warnings or []) if w.get("code") != "CAPTURE_OUTSIDE_DEPLOYMENT"]
+    if window is not None and row.captured_at is not None:
+        deployed_at, retrieved_at = window
+        if row.captured_at < deployed_at or (
+            retrieved_at is not None and row.captured_at > retrieved_at
+        ):
+            warnings.append(
+                {
+                    "code": "CAPTURE_OUTSIDE_DEPLOYMENT",
+                    "message": "La fecha del archivo está fuera del periodo de instalación.",
+                    "context": {"captured_at": row.captured_at.isoformat()},
+                }
+            )
+    return warnings
+
+
 def to_read(
-    row: Classification, *, position: int | None = None, wait: int | None = None
+    row: Classification,
+    *,
+    window: DeploymentWindow | None = None,
+    position: int | None = None,
+    wait: int | None = None,
 ) -> ClassificationRead:
     """§1.8. En estados distintos de ``done`` todo lo de la IA va en ``null``."""
     done = row.status == ClassificationStatus.DONE
@@ -151,7 +177,7 @@ def to_read(
         captured_at_original=row.captured_at_original,
         status=row.status,
         error=error,
-        warnings=row.warnings or [],
+        warnings=warnings_for(row, window),
         queue=queue,
         category=row.category if done else None,
         taxonomy=_taxonomy(original) if animal else None,
@@ -297,6 +323,9 @@ async def list_classifications(
             sort=sort,
         )
         rows, total = await uow.classifications.search(viewer, query, page, page_size)
+        windows = await uow.camera_stations.deployment_windows(
+            list({r.camera_station_id for r in rows})
+        )
         size = max(1, min(page_size, 200))
         pagination = Pagination(
             page=page,
@@ -304,7 +333,7 @@ async def list_classifications(
             total=total,
             total_pages=ceil(total / size) if total else 0,
         )
-        return [to_read(r) for r in rows], pagination
+        return [to_read(r, window=windows.get(r.camera_station_id)) for r in rows], pagination
 
 
 def _taxon_filter(taxon: Taxon) -> tuple[Rank, str]:
@@ -325,7 +354,8 @@ async def get_classification(
     row = await uow.classifications.get_visible(classification_id, viewer)
     if row is None:
         raise _not_found()
-    read = to_read(row)
+    windows = await uow.camera_stations.deployment_windows([row.camera_station_id])
+    read = to_read(row, window=windows.get(row.camera_station_id))
     if history and is_owner(row, viewer):  # el historial nombra a quien validó: solo el dueño
         read.validation_history = row.validation_history or []
     return read
@@ -349,8 +379,9 @@ async def move_classification(
             if await uow.camera_stations.get_visible(camera_id, owner) is not None:
                 raise ForbiddenError("CAMERA_NOT_OWNED", "Solo puedes moverla a tus cámaras.")
             raise NotFoundError("CAMERA_NOT_FOUND", "No encontramos esa cámara.")
+        window = (target.deployed_at, target.retrieved_at)
         if target.id == row.camera_station_id:
-            return to_read(row)
+            return to_read(row, window=window)
         row.camera_station_id = target.id
         try:
             await uow.classifications.flush()
@@ -360,7 +391,7 @@ async def move_classification(
             ) from exc
         await uow.commit()
         await uow.classifications.refresh(row)
-        return to_read(row)
+        return to_read(row, window=window)
 
 
 async def delete_classification(
@@ -499,7 +530,8 @@ async def validate(
         apply_validation(row, body, owner, repeat_target=target)
         await uow.commit()
         await uow.classifications.refresh(row)
-        return to_read(row)
+        windows = await uow.camera_stations.deployment_windows([row.camera_station_id])
+        return to_read(row, window=windows.get(row.camera_station_id))
 
 
 async def validate_batch(

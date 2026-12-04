@@ -127,7 +127,7 @@ def _outside(line: PackageLine, window: _Window) -> bool:
 class _Plan:
     """Qué pasa con cada línea: importar, saltar por duplicado o por inválida."""
 
-    to_import: list[tuple[PackageLine, bool]]  # (línea, fuera de rango)
+    to_import: list[PackageLine]
     issues: list[Issue]
     duplicates: int
     invalid: int
@@ -156,8 +156,7 @@ async def _plan(
             plan.duplicates += 1
             continue
         seen.add(line.file_sha256)
-        outside = _outside(line, window)
-        if outside:
+        if _outside(line, window):
             plan.outside += 1
             issues.append(
                 Issue(
@@ -171,7 +170,7 @@ async def _plan(
             if not include_warnings:
                 continue
         plan.by_category[line.category.value if line.category else "error"] += 1
-        plan.to_import.append((line, outside))
+        plan.to_import.append(line)
     plan.issues.sort(key=lambda i: i.line)
     return plan
 
@@ -342,7 +341,6 @@ def _classification(
     batch_id: uuid.UUID,
     index: int,
     model: Any,
-    outside: bool,
 ) -> Classification:
     done = line.status.value == "done"
     tax = line.taxonomy
@@ -385,17 +383,7 @@ def _classification(
         pipeline_version=model.pipeline_version,
         status=ClassificationStatus.DONE if done else ClassificationStatus.ERROR,
         error_code=line.error_code,
-        warnings=(
-            [
-                {
-                    "code": "CAPTURE_OUTSIDE_DEPLOYMENT",
-                    "message": "La fecha de captura queda fuera del período de la cámara.",
-                    "context": {},
-                }
-            ]
-            if outside
-            else []
-        ),
+        warnings=[],
         queued_at=now,
         finished_at=now,
     )
@@ -526,7 +514,7 @@ async def _write(
     uow.batches.add(batch)
     await uow.batches.flush()
     rows: list[Classification] = []
-    for index, (line, outside) in enumerate(plan.to_import):
+    for index, line in enumerate(plan.to_import):
         row = _classification(
             line,
             owner=owner,
@@ -534,7 +522,6 @@ async def _write(
             batch_id=batch.id,
             index=index,
             model=parsed.manifest.model,
-            outside=outside,
         )
         if line.evidence is not None:
             raw = await asyncio.to_thread(_read, path, line.evidence.file)

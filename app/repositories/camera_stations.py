@@ -105,6 +105,16 @@ class CameraStationRepository(Repository[CameraStation]):
         stmt = select(CameraStation.id, CameraStation.code).where(CameraStation.id.in_(camera_ids))
         return {cid: code for cid, code in (await self.session.execute(stmt)).all()}
 
+    async def deployment_windows(
+        self, camera_ids: list[uuid.UUID]
+    ) -> dict[uuid.UUID, tuple[datetime, datetime | None]]:
+        """Ventanas colocación–retiro para recalcular ``CAPTURE_OUTSIDE_DEPLOYMENT`` (CB-19)."""
+        if not camera_ids:
+            return {}
+        cols = (CameraStation.id, CameraStation.deployed_at, CameraStation.retrieved_at)
+        rows = await self.session.execute(select(*cols).where(CameraStation.id.in_(camera_ids)))
+        return {cid: (deployed, retrieved) for cid, deployed, retrieved in rows.all()}
+
     async def list_visible(
         self, viewer: Owner | None, page: int = 1, page_size: int = 50
     ) -> tuple[list[CameraStation], int]:

@@ -125,7 +125,11 @@ def _rejected_item(file_name: str, client_index: int, error: MediaRejected) -> B
     )
 
 
-def _item(row: Classification, positions: dict[uuid.UUID, int]) -> BatchItem:
+def _item(
+    row: Classification,
+    positions: dict[uuid.UUID, int],
+    window: classification_service.DeploymentWindow | None,
+) -> BatchItem:
     queue = None
     if row.status == ClassificationStatus.QUEUED and row.id in positions:
         position = positions[row.id]
@@ -147,9 +151,11 @@ def _item(row: Classification, positions: dict[uuid.UUID, int]) -> BatchItem:
         queue=queue,
         error=error,
         classification=(
-            classification_service.to_read(row) if row.status == ClassificationStatus.DONE else None
+            classification_service.to_read(row, window=window)
+            if row.status == ClassificationStatus.DONE
+            else None
         ),
-        warnings=row.warnings or [],
+        warnings=classification_service.warnings_for(row, window),
         updated_at=row.updated_at,
     )
 
@@ -167,6 +173,11 @@ async def _reads(
     queued_ids = [r.id for r in rows if r.status == ClassificationStatus.QUEUED]
     positions = await dispatcher.queue_positions(uow, queued_ids)
     cameras = await uow.camera_stations.codes_by_ids([b.camera_station_id for b in batches])
+    windows = (
+        await uow.camera_stations.deployment_windows(list({r.camera_station_id for r in rows}))
+        if with_items
+        else {}
+    )
 
     reads: list[BatchRead] = []
     for batch in batches:
@@ -199,7 +210,11 @@ async def _reads(
                 created_at=batch.created_at,
                 completed_at=batch.closed_at,
                 items=(
-                    [_item(r, positions) for r in own_rows if since is None or r.updated_at > since]
+                    [
+                        _item(r, positions, windows.get(r.camera_station_id))
+                        for r in own_rows
+                        if since is None or r.updated_at > since
+                    ]
                     if with_items
                     else None
                 ),
@@ -270,8 +285,9 @@ async def _existing_item(
         existing.deleted_at = datetime.now(UTC)
         return None
     positions = await dispatcher.queue_positions(uow, [existing.id])
+    windows = await uow.camera_stations.deployment_windows([existing.camera_station_id])
     code = 202 if existing.status == ClassificationStatus.QUEUED else 200
-    return _item(existing, positions), code
+    return _item(existing, positions, windows.get(existing.camera_station_id)), code
 
 
 async def upload_file(
@@ -301,8 +317,9 @@ async def upload_file(
             ClassificationStatus.CANCELLED,
         ):
             positions = await dispatcher.queue_positions(uow, [existing.id])
+            windows = await uow.camera_stations.deployment_windows([existing.camera_station_id])
             code = 202 if existing.status == ClassificationStatus.QUEUED else 200
-            return _item(existing, positions), code
+            return _item(existing, positions, windows.get(existing.camera_station_id)), code
         await _check_pending_limit(uow, owner, 1)
         await _check_capacity(uow, queue)
 
@@ -345,18 +362,6 @@ async def upload_file(
             )
             return _rejected_item(file_name, client_index, rejected), 200
 
-        warnings = list(info.warnings)
-        if info.captured_at < camera.deployed_at or (
-            camera.retrieved_at is not None and info.captured_at > camera.retrieved_at
-        ):  # CB-17: suele ser el reloj de la cámara mal configurado (CB-18)
-            warnings.append(
-                {
-                    "code": "CAPTURE_OUTSIDE_DEPLOYMENT",
-                    "message": "La fecha del archivo está fuera del periodo de instalación.",
-                    "context": {"captured_at": info.captured_at.isoformat()},
-                }
-            )
-
         batch = await _own_batch(uow, owner, batch_id, for_update=True)
         if batch.status != BatchStatus.OPEN:
             await media_validator.discard(stored.path)
@@ -378,7 +383,7 @@ async def upload_file(
             captured_at=info.captured_at,
             captured_at_source=info.captured_at_source,
             status=ClassificationStatus.QUEUED,
-            warnings=warnings,
+            warnings=list(info.warnings),
             tmp_key=stored.tmp_key,
             queued_at=datetime.now(UTC),
         )
@@ -409,7 +414,7 @@ async def upload_file(
                 extra={"event": "batch.upload.wake_failed", "classification_id": str(row.id)},
             )
         positions = await dispatcher.queue_positions(uow, [row.id])
-        return _item(row, positions), 202
+        return _item(row, positions, (camera.deployed_at, camera.retrieved_at)), 202
 
 
 async def complete_batch(uow: UnitOfWork, owner: Owner, batch_id: uuid.UUID) -> BatchRead:
@@ -522,10 +527,12 @@ async def retry_item(
     """
     with log_step("batch.item.retry", batch_id=str(batch_id), client_index=client_index):
         batch, row = await _own_item(uow, owner, batch_id, client_index)
+        windows = await uow.camera_stations.deployment_windows([row.camera_station_id])
+        window = windows.get(row.camera_station_id)
         if row.status != ClassificationStatus.ERROR:
             positions = await dispatcher.queue_positions(uow, [row.id])
             code = 202 if row.status == ClassificationStatus.QUEUED else 200
-            return _item(row, positions), code
+            return _item(row, positions, window), code
         tmp = Path(settings.TMP_UPLOAD_PATH) / row.tmp_key if row.tmp_key else None
         if tmp is None or not await asyncio.to_thread(tmp.is_file):
             raise GoneError(
@@ -555,4 +562,4 @@ async def retry_item(
                 extra={"event": "batch.retry.wake_failed", "classification_id": str(row.id)},
             )
         positions = await dispatcher.queue_positions(uow, [row.id])
-        return _item(row, positions), 202
+        return _item(row, positions, window), 202
